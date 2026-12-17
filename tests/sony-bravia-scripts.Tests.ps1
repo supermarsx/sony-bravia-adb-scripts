@@ -207,7 +207,12 @@ Describe 'Invoke-Adb Function' {
         $script:Serial = '192.168.1.100:5555'
         Mock -CommandName 'Resolve-AdbTarget' -MockWith { '192.168.1.100:5555' }
         Mock -CommandName 'adb' -MockWith {
-            param([Parameter(ValueFromRemainingArguments)]$adbArgs)
+            param([Parameter(ValueFromRemainingArguments)]$invocation)
+            $adbArgs = @(if ($invocation.Count -eq 2 -and $invocation[0] -ceq '-Args:') {
+                $invocation[1]
+            } else {
+                $invocation
+            })
             $global:LASTEXITCODE = 0
             @($adbArgs).Count | Should -Be 3
             $adbArgs[0] | Should -Be '-s'
@@ -1014,10 +1019,10 @@ Describe 'Edge Cases and Error Scenarios' {
     }
 
     Context 'Serial Parameter Propagation' {
-        It 'Invoke-Adb should use script:Serial variable' {
+        It 'Invoke-Adb should resolve the selected target before device commands' {
             $script:ScriptContent = Get-Content $script:ScriptPath -Raw
             if ($script:ScriptContent -match '(?ms)function Invoke-Adb.*?\{(.*?)(?=^function |\z)') {
-                $Matches[1] | Should -Match '\$Serial'
+                $Matches[1] | Should -Match 'Resolve-AdbTarget'
                 $Matches[1] | Should -Match "'-s'"
             }
         }
@@ -1300,7 +1305,12 @@ Describe 'Edge Cases - Invoke-Adb Function' {
             $script:Serial = '192.168.1.1:5555'
             Mock -CommandName 'Resolve-AdbTarget' -MockWith { '192.168.1.1:5555' }
             Mock -CommandName 'adb' -MockWith {
-                param([Parameter(ValueFromRemainingArguments)]$adbArgs)
+                param([Parameter(ValueFromRemainingArguments)]$invocation)
+                $adbArgs = @(if ($invocation.Count -eq 2 -and $invocation[0] -ceq '-Args:') {
+                    $invocation[1]
+                } else {
+                    $invocation
+                })
                 $adbArgs[0] | Should -Be '-s'
                 $adbArgs[1] | Should -Be '192.168.1.1:5555'
                 $global:LASTEXITCODE = 0
@@ -1716,7 +1726,12 @@ Describe 'Explicit ADB target safety' {
         $script:FakeAdbRows = @()
         $script:FakeAdbCalls = [System.Collections.Generic.List[string]]::new()
         Mock -CommandName 'adb' -MockWith {
-            param([Parameter(ValueFromRemainingArguments)]$adbArgs)
+            param([Parameter(ValueFromRemainingArguments)]$invocation)
+            $adbArgs = @(if ($invocation.Count -eq 2 -and $invocation[0] -ceq '-Args:') {
+                $invocation[1]
+            } else {
+                $invocation
+            })
             $script:FakeAdbCalls.Add(($adbArgs -join ' '))
             $global:LASTEXITCODE = 0
             if ($adbArgs[0] -ceq 'devices') {
