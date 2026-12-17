@@ -204,18 +204,19 @@ Describe 'Invoke-Adb Function' {
     }
 
     It 'should include serial when provided' {
-        $Serial = '192.168.1.100:5555'
-
+        $script:Serial = '192.168.1.100:5555'
+        Mock -CommandName 'Resolve-AdbTarget' -MockWith { '192.168.1.100:5555' }
         Mock -CommandName 'adb' -MockWith {
-            param([Parameter(ValueFromRemainingArguments)]$args)
+            param([Parameter(ValueFromRemainingArguments)]$adbArgs)
             $global:LASTEXITCODE = 0
-            # Verify -s and serial are in the args
-            $args[0] | Should -Be '-s'
-            $args[1] | Should -Be '192.168.1.100:5555'
+            @($adbArgs).Count | Should -Be 3
+            $adbArgs[0] | Should -Be '-s'
+            $adbArgs[1] | Should -Be '192.168.1.100:5555'
+            $adbArgs[2] | Should -Be 'get-state'
             return 'success'
         }
 
-        $result = Invoke-Adb -Args @('devices')
+        $result = Invoke-Adb -Args @('get-state')
         $result.Success | Should -Be $true
     }
 
@@ -546,7 +547,7 @@ Describe 'ADB Command Validation' {
         }
 
         It 'should use valid adb disconnect command' {
-            $script:ScriptContent | Should -Match "Invoke-Adb.*@\('disconnect'"
+            $script:ScriptContent | Should -Match "Invoke-Adb.*@\('disconnect', \(Get-RequestedAdbSerial\)"
         }
 
         It 'should use valid adb devices command' {
@@ -1297,15 +1298,16 @@ Describe 'Edge Cases - Invoke-Adb Function' {
 
         It 'should handle serial with special characters' {
             $script:Serial = '192.168.1.1:5555'
+            Mock -CommandName 'Resolve-AdbTarget' -MockWith { '192.168.1.1:5555' }
             Mock -CommandName 'adb' -MockWith {
-                param($ArgList)
-                if ($ArgList -contains '-s' -and $ArgList -contains '192.168.1.1:5555') {
-                    $global:LASTEXITCODE = 0
-                    return 'success'
-                }
+                param([Parameter(ValueFromRemainingArguments)]$adbArgs)
+                $adbArgs[0] | Should -Be '-s'
+                $adbArgs[1] | Should -Be '192.168.1.1:5555'
+                $global:LASTEXITCODE = 0
+                return 'success'
             }
 
-            $result = Invoke-Adb -Args @('devices')
+            $result = Invoke-Adb -Args @('get-state')
             $result.ExitCode | Should -Be 0
         }
 
@@ -1321,6 +1323,10 @@ Describe 'Edge Cases - Invoke-Adb Function' {
     }
 
     Context 'Arguments Edge Cases' {
+        BeforeEach {
+            Mock -CommandName 'Resolve-AdbTarget' -MockWith { 'mock-device' }
+        }
+
         It 'should handle single arg' {
             Mock -CommandName 'adb' -MockWith {
                 $global:LASTEXITCODE = 0
@@ -1569,6 +1575,10 @@ Describe 'Edge Cases - Write-Log Function' {
 
 Describe 'Edge Cases - Test-AdbConnection' {
     Context 'Connection States' {
+        BeforeEach {
+            $script:Serial = 'mock-device'
+        }
+
         It 'should handle adb command failure' {
             Mock -CommandName 'adb' -MockWith {
                 $global:LASTEXITCODE = 1
@@ -1693,3 +1703,73 @@ Describe 'Edge Cases - Memory and Performance' {
     }
 }
 
+
+
+Describe 'Explicit ADB target safety' {
+    BeforeEach {
+        $script:Serial = 'fixture-tv'
+        Mock -CommandName 'Write-Host' -MockWith {}
+        Mock -CommandName 'Test-AdbAvailable' -MockWith {}
+        Mock -CommandName 'Get-Config' -MockWith {
+            [PSCustomObject]@{ retryAttempts = 0; retryDelayMs = 0 }
+        }
+        $script:FakeAdbRows = @()
+        $script:FakeAdbCalls = [System.Collections.Generic.List[string]]::new()
+        Mock -CommandName 'adb' -MockWith {
+            param([Parameter(ValueFromRemainingArguments)]$adbArgs)
+            $script:FakeAdbCalls.Add(($adbArgs -join ' '))
+            $global:LASTEXITCODE = 0
+            if ($adbArgs[0] -ceq 'devices') {
+                return $script:FakeAdbRows
+            }
+            return 'ok'
+        }
+    }
+
+    It 'refuses a missing serial without implicitly selecting another device' {
+        $script:FakeAdbRows = @("fixture-phone`tdevice")
+        { Invoke-Adb -Args @('get-state') -AllowFailure } | Should -Throw
+        $script:FakeAdbCalls.Count | Should -Be 1
+        $script:FakeAdbCalls[0] | Should -BeExactly 'devices'
+    }
+
+    It 'refuses offline, unauthorized, malformed, and duplicate matches' {
+        foreach ($rows in @(
+                ,"fixture-tv`toffline"
+                ,"fixture-tv`tunauthorized"
+                ,"fixture-tv device"
+                ,@("fixture-tv`tdevice", "fixture-tv`tdevice")
+            )) {
+            $script:FakeAdbRows = @($rows)
+            { Invoke-Adb -Args @('get-state') } | Should -Throw
+        }
+        $script:FakeAdbCalls.Count | Should -Be 4
+        @($script:FakeAdbCalls | Where-Object { $_ -cne 'devices' }).Count | Should -Be 0
+    }
+
+    It 'pins the exact selected device even if another device is ready' {
+        $script:FakeAdbRows = @("fixture-phone`tdevice", "fixture-TV`tunauthorized", "fixture-tv`tdevice")
+        (Invoke-Adb -Args @('get-state')).Success | Should -BeTrue
+        $script:FakeAdbCalls[1] | Should -BeExactly '-s fixture-tv get-state'
+        $script:FakeAdbRows = @("fixture-phone`tdevice")
+        { Invoke-Adb -Args @('get-state') } | Should -Throw
+        $script:FakeAdbCalls.Count | Should -Be 3
+        $script:FakeAdbCalls[2] | Should -BeExactly 'devices'
+    }
+
+    It 'requires selection for device actions but leaves device listing available' {
+        $script:Serial = ''
+        { Invoke-Adb -Args @('get-state') } | Should -Throw
+        $script:FakeAdbCalls.Count | Should -Be 0
+        (Invoke-Adb -Args @('devices')).Success | Should -BeTrue
+        $script:FakeAdbCalls[0] | Should -BeExactly 'devices'
+    }
+
+    It 'never sends an unscoped disconnect' {
+        { Invoke-Adb -Args @('disconnect') } | Should -Throw
+        { Invoke-Adb -Args @('disconnect', 'fixture-phone') } | Should -Throw
+        $script:FakeAdbCalls.Count | Should -Be 0
+        (Invoke-Adb -Args @('disconnect', 'fixture-tv')).Success | Should -BeTrue
+        $script:FakeAdbCalls[0] | Should -BeExactly 'disconnect fixture-tv'
+    }
+}

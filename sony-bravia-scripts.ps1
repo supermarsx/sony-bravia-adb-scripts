@@ -21,7 +21,7 @@
   Can be comma-separated for batch mode: "a1,d3,h1"
 
 .PARAMETER Serial
-  Optional adb device serial to target (passed as `adb -s <serial>`).
+  Device serial to target. Required for device actions unless a default serial is configured.
 
 .PARAMETER Quiet
   Suppress informational output (errors only).
@@ -199,6 +199,33 @@ function Write-Log {
     Write-Host $Message -ForegroundColor $color
 }
 
+function Get-RequestedAdbSerial {
+    $target = [string]$script:Serial
+    if ([string]::IsNullOrWhiteSpace($target) -or $target -match '^-' -or $target -match '\s') {
+        throw 'Select the TV serial with -Serial or the interactive S shortcut. Use the exact serial from List ADB devices.'
+    }
+    return $target
+}
+
+function Resolve-AdbTarget {
+    $target = Get-RequestedAdbSerial
+    $devices = @(& adb devices 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        throw 'ADB could not list devices; no command was sent to the TV.'
+    }
+
+    $states = @(foreach ($line in $devices) {
+            $entry = [regex]::Match([string]$line, '^(\S+)\t(\S+)(?:\s|$)')
+            if ($entry.Success -and $entry.Groups[1].Value -ceq $target) {
+                $entry.Groups[2].Value
+            }
+        })
+    if ($states.Count -ne 1 -or $states[0] -cne 'device') {
+        throw 'The selected ADB serial is not uniquely connected and authorized; no command was sent to the TV.'
+    }
+    return $target
+}
+
 function Test-AdbConnection {
     param(
         [int]$RetryCount = 3,
@@ -209,15 +236,9 @@ function Test-AdbConnection {
 
     for ($i = 0; $i -lt $RetryCount; $i++) {
         try {
-            $devices = & adb devices 2>&1
-            if ($LASTEXITCODE -eq 0) {
-                $deviceLines = $devices | Where-Object { $_ -match '\t(device|offline|unauthorized)' }
-
-                if ($deviceLines) {
-                    Write-Log "ADB connection verified ($($deviceLines.Count) device(s) found)" -Level Verbose
-                    return $true
-                }
-            }
+            Resolve-AdbTarget | Out-Null
+            Write-Log 'Selected ADB device is connected and authorized.' -Level Verbose
+            return $true
         }
         catch {
             Write-Log "Connection check attempt $($i + 1) failed: $($_.Exception.Message)" -Level Verbose
@@ -229,7 +250,7 @@ function Test-AdbConnection {
         }
     }
 
-    Write-Log "No ADB devices found. Make sure your device is connected and ADB is enabled." -Level Warning
+    Write-Log 'The selected ADB device is not ready.' -Level Warning
     return $false
 }
 
@@ -244,11 +265,11 @@ function Test-AdbAvailable {
 function Invoke-Adb {
     <#
   .SYNOPSIS
-    Runs adb with optional -s <serial> targeting.
+    Runs device actions only against an explicit, ready ADB serial.
 
   .DESCRIPTION
     Central wrapper for calling adb.
-    - Adds `-s <Serial>` when -Serial is provided.
+    - Resolves the selected TV and adds `-s <Serial>` for device commands.
     - Prints the command being executed (unless quiet mode).
     - Throws on non-zero exit unless -AllowFailure is set.
     - Supports retry logic for connection failures.
@@ -271,8 +292,14 @@ function Invoke-Adb {
     }
 
     $fullArgs = @()
-    if ($Serial) {
-        $fullArgs += @('-s', $Serial)
+    if ($Args[0] -ceq 'disconnect') {
+        $target = Get-RequestedAdbSerial
+        if ($Args.Count -ne 2 -or $Args[1] -cne $target) {
+            throw 'Disconnect requires the selected serial; disconnecting all ADB devices is not supported.'
+        }
+    }
+    elseif ($Args[0] -cnotin @('connect', 'devices', 'help', 'version')) {
+        $fullArgs += @('-s', (Resolve-AdbTarget))
     }
     $fullArgs += $Args
 
@@ -420,7 +447,7 @@ function a1 {
 function a2 {
     # Disconnect
     Write-Title "Disconnect ADB"
-    Invoke-Adb -Args @('disconnect') | Out-Null
+    Invoke-Adb -Args @('disconnect', (Get-RequestedAdbSerial)) | Out-Null
     Done
 }
 
@@ -2034,7 +2061,7 @@ function Start-Tui {
 
                     if ($key.KeyChar -and $key.KeyChar.ToString().ToLowerInvariant() -eq 's') {
                         [Console]::Clear()
-                        $newSerial = Read-Host "ADB Serial (blank = default)"
+                        $newSerial = Read-Host 'ADB Serial (blank clears selection)'
                         $script:Serial = ($newSerial ?? '').Trim()
                         [Console]::Clear()
                         continue
@@ -2068,9 +2095,9 @@ try {
     }
 
     # Check connection if requested or configured
-    if ($CheckConnection -or ($config -and $config.checkConnectionBeforeAction)) {
+    if ($CheckConnection -or ($Serial -and $config -and $config.checkConnectionBeforeAction)) {
         if (-not (Test-AdbConnection)) {
-            Write-Log "Warning: No ADB connection detected. Some operations may fail." -Level Warning
+            Write-Log 'Selected ADB device is not ready. Device actions will refuse to run.' -Level Warning
         }
     }
 
@@ -2199,7 +2226,7 @@ catch {
             Write-Host "  1. Verify ADB is installed and in PATH: adb version" -ForegroundColor Gray
             Write-Host "  2. Check device connection: adb devices" -ForegroundColor Gray
             Write-Host "  3. Enable USB debugging on your TV" -ForegroundColor Gray
-            Write-Host "  4. Try reconnecting: adb disconnect; adb connect <ip>:5555" -ForegroundColor Gray
+            Write-Host "  4. Try reconnecting only your TV: adb disconnect <ip>:5555; adb connect <ip>:5555" -ForegroundColor Gray
             Write-Host "  5. See troubleshooting guide: docs/TROUBLESHOOTING.md" -ForegroundColor Gray
             Write-Host ""
         }

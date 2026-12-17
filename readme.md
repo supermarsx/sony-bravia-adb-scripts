@@ -97,6 +97,16 @@
   - Download: [Android SDK Platform Tools](https://developer.android.com/studio/releases/platform-tools)
 - **TV**: Sony Bravia TV reachable via network ADB or USB ADB
 
+### Select your TV explicitly
+
+List device serials with **A3 (List ADB devices)** or `adb devices`, then use
+`-Serial <exact-serial>` for CLI and batch commands, or **S** in the main TUI.
+A configured `defaultSerial` also counts as a selection. The main script does
+not assume that the only attached Android device is your TV. Device commands
+stop if the selected TV is missing, offline, unauthorized, or listed more than
+once. **A2 (Disconnect)** disconnects only the selected serial, not every
+network ADB device. You can connect and list devices before selecting a TV.
+
 ## 📦 Installation
 
 ### Package Managers (Recommended)
