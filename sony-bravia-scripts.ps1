@@ -379,6 +379,7 @@ function Invoke-Adb {
 
 function Wait-ForContinue {
     param([string]$Message = 'Press any key to continue...')
+    if ($script:Action -or $script:Batch) { return }
     Write-Host ""
     $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
 }
@@ -1694,6 +1695,15 @@ function Invoke-Action {
     return $true
 }
 
+function Invoke-CliAction {
+    param([string]$Id)
+
+    if ([string]::IsNullOrWhiteSpace($Id) -or -not $script:ActionMap.ContainsKey($Id.Trim().ToLowerInvariant())) {
+        throw "Unknown action: '$Id'."
+    }
+    Invoke-Action -Id $Id -Quiet | Out-Null
+}
+
 function Get-SectionTitleForId {
     <#
   .SYNOPSIS
@@ -2107,14 +2117,15 @@ try {
             throw "Batch file not found: $Batch"
         }
 
-        $actions = Get-Content $Batch | Where-Object { $_ -and $_ -notmatch '^\s*#' }
+        $actions = @(Get-Content $Batch | Where-Object { $_ -match '^\s*[^#\s]' })
+        if ($actions.Count -eq 0) { throw 'Batch file contains no actions.' }
         Write-Log "Processing $($actions.Count) actions from batch file..." -Level Info
 
         $results = @()
         foreach ($batchAction in $actions) {
             try {
                 Write-Log "Executing: $batchAction" -Level Info
-                $result = Invoke-Action -Id $batchAction -Quiet
+                Invoke-CliAction -Id $batchAction
                 $results += [pscustomobject]@{
                     Action  = $batchAction
                     Success = $true
@@ -2145,7 +2156,7 @@ try {
             $results | Format-Table -AutoSize
         }
 
-        $failedCount = ($results | Where-Object { -not $_.Success }).Count
+        $failedCount = @($results | Where-Object { -not $_.Success }).Count
         exit $(if ($failedCount -gt 0) { 1 } else { 0 })
     }
 
@@ -2158,7 +2169,7 @@ try {
         foreach ($batchAction in $actions) {
             try {
                 Write-Log "Executing: $batchAction" -Level Info
-                $result = Invoke-Action -Id $batchAction -Quiet
+                Invoke-CliAction -Id $batchAction
                 $results += [pscustomobject]@{
                     Action  = $batchAction
                     Success = $true
@@ -2189,14 +2200,14 @@ try {
             $results | Format-Table -AutoSize
         }
 
-        $failedCount = ($results | Where-Object { -not $_.Success }).Count
+        $failedCount = @($results | Where-Object { -not $_.Success }).Count
         exit $(if ($failedCount -gt 0) { 1 } else { 0 })
     }
 
     # Single action mode
     if ($Action) {
         try {
-            Invoke-Action -Id $Action | Out-Null
+            Invoke-CliAction -Id $Action
             Add-ToHistory -Action $Action -Serial $Serial -Success $true -ErrorMessage $null
             exit 0
         }
