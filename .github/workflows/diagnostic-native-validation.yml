@@ -1,0 +1,39 @@
+name: Bravia diagnostic validation
+on:
+  push:
+    branches: [diagnostics/bravia-native-validation]
+
+permissions:
+  contents: read
+
+jobs:
+  mocks:
+    name: PowerShell fixtures (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Run Pester repository fixtures
+        run: |
+          Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force
+          Import-Module Pester -RequiredVersion 5.7.1 -Force
+          Invoke-Pester -Path ./tests/sony-bravia-scripts.Tests.ps1 -CI
+      - name: Validate CLI and remote modes without ADB
+        run: |
+          $homePath = Join-Path $env:RUNNER_TEMP 'bravia-fake-home'
+          New-Item -ItemType Directory -Force $homePath | Out-Null
+          $env:HOME = $homePath
+          $env:USERPROFILE = $homePath
+          pwsh -NoLogo -NoProfile -NonInteractive -File ./tests/cli-failure-smoke.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoLogo -NoProfile -NonInteractive -File ./tests/remote-target-smoke.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
