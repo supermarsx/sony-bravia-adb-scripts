@@ -17,11 +17,11 @@
   Requires: adb on PATH (Android platform-tools).
 
 .PARAMETER Action
-  Menu action id (e.g. a1, b2, d3, h4, n1). Case-insensitive.
+  Menu action id (e.g. a3, d2, d3, h1). Case-insensitive.
   Can be comma-separated for batch mode: "a1,d3,h1"
 
 .PARAMETER Serial
-  Optional adb device serial to target (passed as `adb -s <serial>`).
+  Device serial to target. Required for device actions unless a default serial is configured.
 
 .PARAMETER Quiet
   Suppress informational output (errors only).
@@ -199,6 +199,33 @@ function Write-Log {
     Write-Host $Message -ForegroundColor $color
 }
 
+function Get-RequestedAdbSerial {
+    $target = [string]$script:Serial
+    if ([string]::IsNullOrWhiteSpace($target) -or $target -match '^-' -or $target -match '\s') {
+        throw 'Select the TV serial with -Serial or the interactive S shortcut. Use the exact serial from List ADB devices.'
+    }
+    return $target
+}
+
+function Resolve-AdbTarget {
+    $target = Get-RequestedAdbSerial
+    $devices = @(& adb devices 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        throw 'ADB could not list devices; no command was sent to the TV.'
+    }
+
+    $states = @(foreach ($line in $devices) {
+            $entry = [regex]::Match([string]$line, '^(\S+)\t(\S+)(?:\s|$)')
+            if ($entry.Success -and $entry.Groups[1].Value -ceq $target) {
+                $entry.Groups[2].Value
+            }
+        })
+    if ($states.Count -ne 1 -or $states[0] -cne 'device') {
+        throw 'The selected ADB serial is not uniquely connected and authorized; no command was sent to the TV.'
+    }
+    return $target
+}
+
 function Test-AdbConnection {
     param(
         [int]$RetryCount = 3,
@@ -209,15 +236,9 @@ function Test-AdbConnection {
 
     for ($i = 0; $i -lt $RetryCount; $i++) {
         try {
-            $devices = & adb devices 2>&1
-            if ($LASTEXITCODE -eq 0) {
-                $deviceLines = $devices | Where-Object { $_ -match '\t(device|offline|unauthorized)' }
-
-                if ($deviceLines) {
-                    Write-Log "ADB connection verified ($($deviceLines.Count) device(s) found)" -Level Verbose
-                    return $true
-                }
-            }
+            Resolve-AdbTarget | Out-Null
+            Write-Log 'Selected ADB device is connected and authorized.' -Level Verbose
+            return $true
         }
         catch {
             Write-Log "Connection check attempt $($i + 1) failed: $($_.Exception.Message)" -Level Verbose
@@ -229,7 +250,7 @@ function Test-AdbConnection {
         }
     }
 
-    Write-Log "No ADB devices found. Make sure your device is connected and ADB is enabled." -Level Warning
+    Write-Log 'The selected ADB device is not ready.' -Level Warning
     return $false
 }
 
@@ -244,11 +265,11 @@ function Test-AdbAvailable {
 function Invoke-Adb {
     <#
   .SYNOPSIS
-    Runs adb with optional -s <serial> targeting.
+    Runs device actions only against an explicit, ready ADB serial.
 
   .DESCRIPTION
     Central wrapper for calling adb.
-    - Adds `-s <Serial>` when -Serial is provided.
+    - Resolves the selected TV and adds `-s <Serial>` for device commands.
     - Prints the command being executed (unless quiet mode).
     - Throws on non-zero exit unless -AllowFailure is set.
     - Supports retry logic for connection failures.
@@ -271,8 +292,14 @@ function Invoke-Adb {
     }
 
     $fullArgs = @()
-    if ($Serial) {
-        $fullArgs += @('-s', $Serial)
+    if ($Args[0] -ceq 'disconnect') {
+        $target = Get-RequestedAdbSerial
+        if ($Args.Count -ne 2 -or $Args[1] -cne $target) {
+            throw 'Disconnect requires the selected serial; disconnecting all ADB devices is not supported.'
+        }
+    }
+    elseif ($Args[0] -cnotin @('connect', 'devices', 'help', 'version')) {
+        $fullArgs += @('-s', (Resolve-AdbTarget))
     }
     $fullArgs += $Args
 
@@ -352,6 +379,7 @@ function Invoke-Adb {
 
 function Wait-ForContinue {
     param([string]$Message = 'Press any key to continue...')
+    if ($script:Action -or $script:Batch -or $script:CheckConnection) { return }
     Write-Host ""
     $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
 }
@@ -420,7 +448,7 @@ function a1 {
 function a2 {
     # Disconnect
     Write-Title "Disconnect ADB"
-    Invoke-Adb -Args @('disconnect') | Out-Null
+    Invoke-Adb -Args @('disconnect', (Get-RequestedAdbSerial)) | Out-Null
     Done
 }
 
@@ -504,7 +532,7 @@ function d2 {
 function d3 {
     # model
     Write-Title "Get model"
-    Invoke-Adb -Args @('shell', 'getprop ro.opera.tvstore.model') | Out-Null
+    Invoke-Adb -Args @('shell', 'getprop ro.product.model') | Out-Null
     Done
 }
 
@@ -723,82 +751,7 @@ function i3 {
 }
 
 function i3a {
-    Write-Title "Clear cache for all apps (loop)"
-
-    Write-Host "Fetching installed packages..." -ForegroundColor Yellow
-    $packagesOutput = Invoke-Adb -Args @('shell', 'pm list packages') -AllowFailure
-
-    if (-not $packagesOutput -or $packagesOutput.ExitCode -ne 0) {
-        Write-Host "Failed to retrieve packages" -ForegroundColor Red
-        Done
-        return
-    }
-
-    # Parse package names from output (format: "package:com.example.app")
-    $packages = $packagesOutput.Output -split "`n" | Where-Object { $_ -match '^package:' } | ForEach-Object {
-        $_.Replace('package:', '').Trim()
-    } | Where-Object { $_ }
-
-    if ($packages.Count -eq 0) {
-        Write-Host "No packages found" -ForegroundColor Red
-        Done
-        return
-    }
-
-    Write-Host "Found $($packages.Count) packages" -ForegroundColor Green
-    Write-Host ""
-
-    $confirm = Read-YesNo "Clear cache for all $($packages.Count) packages? (may take several minutes)"
-    if (-not $confirm) {
-        Write-Host "Cache clear cancelled" -ForegroundColor Yellow
-        Done
-        return
-    }
-
-    Write-Host ""
-    Write-Host "Clearing cache for all packages..." -ForegroundColor Yellow
-    Write-Host "(This may take a while, please wait...)" -ForegroundColor Gray
-    Write-Host ""
-
-    $successCount = 0
-    $failCount = 0
-    $current = 0
-
-    foreach ($pkg in $packages) {
-        $current++
-        $percentage = [math]::Round(($current / $packages.Count) * 100)
-
-        # Show progress every 10 packages or always in verbose mode
-        if (($current % 10 -eq 0) -or $current -eq 1 -or $current -eq $packages.Count -or $script:VerboseMode) {
-            Write-Host "[$percentage%] Processing $current/$($packages.Count): $pkg" -ForegroundColor Gray
-        }
-
-        try {
-            # Use pm clear which properly clears cache and data
-            # With -AllowFailure to not break on system packages that can't be cleared
-            $result = Invoke-Adb -Args @('shell', "pm clear $pkg 2>/dev/null || echo 'skip'") -AllowFailure
-
-            if ($result.Output -notmatch 'Failed|failed|error') {
-                $successCount++
-            }
-            else {
-                $failCount++
-            }
-        }
-        catch {
-            $failCount++
-        }
-    }
-
-    Write-Host ""
-    Write-Host "Cache clear complete!" -ForegroundColor Green
-    Write-Host "  Cleared: $successCount packages" -ForegroundColor Green
-    if ($failCount -gt 0) {
-        Write-Host "  Skipped: $failCount packages (system apps or already clear)" -ForegroundColor Yellow
-    }
-    Write-Host ""
-    Write-Host "💡 Tip: Freed cache space may take a moment to reflect in storage" -ForegroundColor Cyan
-    Done
+    throw 'The bulk cache action was retired: it erased app data. No device change was made.'
 }
 
 function i4 {
@@ -1532,7 +1485,7 @@ $script:Menu = @(
     @('H1', 'Density: current', 'h1'), @('H2', 'Density: set custom', 'h2'), @('H3', 'Density: set 260', 'h3'), @('H4', 'Density: reset', 'h4'),
     @('H5', 'Resolution: current', 'h5'), @('H6', 'Resolution: set custom', 'h6'), @('H7', 'Resolution: reset', 'h7'),
     @('H8', 'Animations: current', 'h8'), @('H9', 'Animations: set custom', 'h9'), @('H10', 'Animations: set 0.2x', 'h10'), @('H11', 'Animations: reset', 'h11'),
-    @('I1', 'Apps: list all', 'i1'), @('I2', 'Apps: clear caches (trim)', 'i2'), @('I2A', 'Apps: clear cache all (loop)', 'i3a'), @('I3', 'Apps: reset permissions', 'i3'),
+    @('I1', 'Apps: list all', 'i1'), @('I2', 'Apps: clear caches (trim)', 'i2'), @('I2A', 'Retired: bulk cache action (no operation)', 'i3a'), @('I3', 'Apps: reset permissions', 'i3'),
     @('I4', 'Apps: disable (debloat)', 'i4'), @('I5', 'Apps: enable (reverse)', 'i5'),
     @('I6', 'Apps: install', 'i6'), @('I7', 'Apps: install multi package', 'i7'),
     @('I8', 'Apps: enable', 'i8'), @('I9', 'Apps: disable', 'i9'),
@@ -1665,6 +1618,19 @@ function Invoke-Action {
 
     & $fn
     return $true
+}
+
+function Invoke-CliAction {
+    param([string]$Id)
+
+    if ([string]::IsNullOrWhiteSpace($Id) -or -not $script:ActionMap.ContainsKey($Id.Trim().ToLowerInvariant())) {
+        throw "Unknown action: '$Id'."
+    }
+    $command = $script:ActionMap[$Id.Trim().ToLowerInvariant()]
+    if ($command -in @('n1', 'n2', 'i4', 'i9', 'i10', 'i13', 'i15', 'j4')) {
+        throw 'This destructive action cannot run from a command or batch file. Review it in the interactive menu.'
+    }
+    Invoke-Action -Id $Id -Quiet | Out-Null
 }
 
 function Get-SectionTitleForId {
@@ -2034,7 +2000,7 @@ function Start-Tui {
 
                     if ($key.KeyChar -and $key.KeyChar.ToString().ToLowerInvariant() -eq 's') {
                         [Console]::Clear()
-                        $newSerial = Read-Host "ADB Serial (blank = default)"
+                        $newSerial = Read-Host 'ADB Serial (blank clears selection)'
                         $script:Serial = ($newSerial ?? '').Trim()
                         [Console]::Clear()
                         continue
@@ -2068,9 +2034,15 @@ try {
     }
 
     # Check connection if requested or configured
-    if ($CheckConnection -or ($config -and $config.checkConnectionBeforeAction)) {
+    if ($CheckConnection -and -not $Action -and -not $Batch) {
+        if (-not (Test-AdbConnection)) { throw 'Selected device is not ready.' }
+        Write-Output 'Selected device is ready.'
+        exit 0
+    }
+
+    if ($CheckConnection -or ($Serial -and $config -and $config.checkConnectionBeforeAction)) {
         if (-not (Test-AdbConnection)) {
-            Write-Log "Warning: No ADB connection detected. Some operations may fail." -Level Warning
+            Write-Log 'Selected ADB device is not ready. Device actions will refuse to run.' -Level Warning
         }
     }
 
@@ -2080,14 +2052,15 @@ try {
             throw "Batch file not found: $Batch"
         }
 
-        $actions = Get-Content $Batch | Where-Object { $_ -and $_ -notmatch '^\s*#' }
+        $actions = @(Get-Content $Batch | Where-Object { $_ -match '^\s*[^#\s]' })
+        if ($actions.Count -eq 0) { throw 'Batch file contains no actions.' }
         Write-Log "Processing $($actions.Count) actions from batch file..." -Level Info
 
         $results = @()
         foreach ($batchAction in $actions) {
             try {
                 Write-Log "Executing: $batchAction" -Level Info
-                $result = Invoke-Action -Id $batchAction -Quiet
+                Invoke-CliAction -Id $batchAction
                 $results += [pscustomobject]@{
                     Action  = $batchAction
                     Success = $true
@@ -2118,7 +2091,7 @@ try {
             $results | Format-Table -AutoSize
         }
 
-        $failedCount = ($results | Where-Object { -not $_.Success }).Count
+        $failedCount = @($results | Where-Object { -not $_.Success }).Count
         exit $(if ($failedCount -gt 0) { 1 } else { 0 })
     }
 
@@ -2131,7 +2104,7 @@ try {
         foreach ($batchAction in $actions) {
             try {
                 Write-Log "Executing: $batchAction" -Level Info
-                $result = Invoke-Action -Id $batchAction -Quiet
+                Invoke-CliAction -Id $batchAction
                 $results += [pscustomobject]@{
                     Action  = $batchAction
                     Success = $true
@@ -2162,14 +2135,14 @@ try {
             $results | Format-Table -AutoSize
         }
 
-        $failedCount = ($results | Where-Object { -not $_.Success }).Count
+        $failedCount = @($results | Where-Object { -not $_.Success }).Count
         exit $(if ($failedCount -gt 0) { 1 } else { 0 })
     }
 
     # Single action mode
     if ($Action) {
         try {
-            Invoke-Action -Id $Action | Out-Null
+            Invoke-CliAction -Id $Action
             Add-ToHistory -Action $Action -Serial $Serial -Success $true -ErrorMessage $null
             exit 0
         }
@@ -2199,7 +2172,7 @@ catch {
             Write-Host "  1. Verify ADB is installed and in PATH: adb version" -ForegroundColor Gray
             Write-Host "  2. Check device connection: adb devices" -ForegroundColor Gray
             Write-Host "  3. Enable USB debugging on your TV" -ForegroundColor Gray
-            Write-Host "  4. Try reconnecting: adb disconnect; adb connect <ip>:5555" -ForegroundColor Gray
+            Write-Host "  4. Check the connection endpoint shown by your TV; pairing and connection ports can differ." -ForegroundColor Gray
             Write-Host "  5. See troubleshooting guide: docs/TROUBLESHOOTING.md" -ForegroundColor Gray
             Write-Host ""
         }

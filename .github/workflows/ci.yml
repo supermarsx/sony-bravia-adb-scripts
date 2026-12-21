@@ -200,6 +200,18 @@ jobs:
 
           Invoke-Pester -Configuration $config
 
+      - name: Check CLI and remote with fake devices
+        shell: pwsh
+        run: |
+          $profileDir = Join-Path $env:RUNNER_TEMP 'bravia-fixture-home'
+          New-Item -ItemType Directory -Force $profileDir | Out-Null
+          $env:HOME = $profileDir
+          $env:USERPROFILE = $profileDir
+          pwsh -NoLogo -NoProfile -NonInteractive -File ./tests/cli-failure-smoke.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoLogo -NoProfile -NonInteractive -File ./tests/remote-target-smoke.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Upload test results
         uses: actions/upload-artifact@v4
         if: always()
@@ -245,7 +257,7 @@ jobs:
           bats tests/launcher.bats
 
           # Windows launcher tests (may not fully work on Unix but check syntax)
-          bats tests/launcher-windows.bats || echo "⚠ Windows launcher tests skipped on Unix"
+          bats tests/launcher-windows.bats
 
       - name: Upload test results
         uses: actions/upload-artifact@v4
@@ -360,7 +372,7 @@ jobs:
     name: Rolling Release
     runs-on: ubuntu-latest
     needs: [package]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && !contains(github.event.head_commit.message, '[skip release]')
     permissions:
       contents: write
 
@@ -511,7 +523,7 @@ jobs:
     name: Update Package Managers
     runs-on: ubuntu-latest
     needs: [rolling-release]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && !contains(github.event.head_commit.message, '[skip release]')
     permissions:
       contents: write
 

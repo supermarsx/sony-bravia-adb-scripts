@@ -12,5 +12,10 @@ if not exist "%PS1%" (
   exit /b 1
 )
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" %*
+where pwsh.exe >nul 2>nul
+if errorlevel 1 (
+  echo ERROR: PowerShell 7 or later ^(pwsh.exe^) is required.
+  exit /b 1
+)
+pwsh.exe -NoProfile -File "%PS1%" %*
 exit /b %errorlevel%

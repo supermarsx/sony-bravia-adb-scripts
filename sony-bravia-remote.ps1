@@ -1,38 +1,53 @@
 <#
 .SYNOPSIS
-  Interactive TV Remote Control TUI with mouse support.
+  Interactive keyboard remote for Sony Bravia TVs.
 
 .DESCRIPTION
   Graphical remote control interface for Sony Bravia TVs using ADB.
-  Features mouse click support and keyboard shortcuts.
+  Uses keyboard shortcuts; connect and authorize the TV separately before running.
 
 .PARAMETER Serial
-  Optional ADB device serial to target.
+  Required exact ADB serial of a connected, authorized TV. The remote does not connect automatically.
 
 .EXAMPLE
-  .\sony-bravia-remote.ps1
   .\sony-bravia-remote.ps1 -Serial 192.168.1.100:5555
 #>
 
 param(
-    [string]$Serial
+    [string]$Serial,
+    [Alias('h', '?')]
+    [switch]$Help
 )
 
-# Load core functions from main script
-$mainScript = Join-Path $PSScriptRoot 'sony-bravia-scripts.ps1'
-if (Test-Path $mainScript) {
-    . $mainScript
+function Resolve-RemoteTarget {
+    param([string]$TargetSerial)
+
+    if ([string]::IsNullOrWhiteSpace($TargetSerial) -or $TargetSerial -match '^-|\s') {
+        throw 'Pass -Serial with the exact TV serial shown by adb devices.'
+    }
+    $devices = @(& adb devices 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        throw 'ADB could not list devices; no key was sent.'
+    }
+    $states = @(foreach ($line in $devices) {
+        $entry = [regex]::Match([string]$line, '^(\S+)\t(\S+)(?:\s|$)')
+        if ($entry.Success -and $entry.Groups[1].Value -ceq $TargetSerial) {
+            $entry.Groups[2].Value
+        }
+    })
+    if ($states.Count -ne 1 -or $states[0] -cne 'device') {
+        throw 'The selected TV serial is not uniquely connected and authorized; no key was sent.'
+    }
+    return $TargetSerial
 }
 
 function Send-RemoteKey {
-    param([string]$KeyCode)
+    param([string]$TargetSerial, [string]$KeyCode)
 
-    $args = @('shell', 'input', 'keyevent', $KeyCode)
-    if ($Serial) {
-        Invoke-Adb -Serial $Serial -Args $args -AllowFailure | Out-Null
-    }
-    else {
-        Invoke-Adb -Args $args -AllowFailure | Out-Null
+    $target = Resolve-RemoteTarget -TargetSerial $TargetSerial
+    & adb -s $target shell input keyevent $KeyCode | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw 'ADB key delivery failed; the key will not be retried.'
     }
 }
 
@@ -101,7 +116,7 @@ function Show-Remote {
     # Instructions
     [Console]::SetCursorPosition(0, 35)
     [Console]::ForegroundColor = [ConsoleColor]::DarkGray
-    [Console]::WriteLine(" Mouse: Click buttons  │  Keyboard: Arrow keys, Enter, Esc")
+    [Console]::WriteLine(" Keyboard: Arrow keys, Enter, Esc")
     [Console]::WriteLine(" Press Q to quit")
     [Console]::ResetColor()
 }
@@ -142,107 +157,94 @@ $script:Buttons = @(
 )
 
 function Start-RemoteControl {
-    # Check if ADB is available
-    try {
-        $null = Get-Command adb -ErrorAction Stop
-    }
-    catch {
-        Write-Host "Error: ADB not found in PATH" -ForegroundColor Red
-        Write-Host "Install Android platform-tools and add to PATH" -ForegroundColor Yellow
-        return
-    }
+    param([string]$TargetSerial)
 
-    # Check connection
-    if ($Serial) {
-        Write-Host "Connecting to $Serial..." -ForegroundColor Cyan
-        & adb connect $Serial 2>&1 | Out-Null
+    if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+        throw 'The remote needs an interactive console.'
     }
-
-    $devices = & adb devices | Select-String -Pattern '\w+\s+device$'
-    if (-not $devices) {
-        Write-Host "Error: No ADB devices connected" -ForegroundColor Red
-        Write-Host "Connect with: adb connect <tv-ip>:5555" -ForegroundColor Yellow
-        return
-    }
-
+    $target = Resolve-RemoteTarget -TargetSerial $TargetSerial
     $selectedButton = 0
-    Show-Remote -HighlightedButton $script:Buttons[$selectedButton].Id
 
-    # Enable mouse input if available (Windows only)
-    if ($PSVersionTable.Platform -eq 'Win32NT' -or [string]::IsNullOrEmpty($PSVersionTable.Platform)) {
-        try {
-            [Console]::TreatControlCAsInput = $true
-        }
-        catch {
-            Write-Host "Mouse support not available on this platform" -ForegroundColor DarkGray
+    try {
+        Show-Remote -HighlightedButton $script:Buttons[$selectedButton].Id
+
+        while ($true) {
+            if ([Console]::KeyAvailable) {
+                $key = [Console]::ReadKey($true)
+
+                switch ($key.Key) {
+                    'Q' {
+                        [Console]::Clear()
+                        return
+                    }
+                    'Escape' {
+                        [Console]::Clear()
+                        return
+                    }
+                    'UpArrow' {
+                        $selectedButton = ($selectedButton - 1 + $script:Buttons.Count) % $script:Buttons.Count
+                        Show-Remote -HighlightedButton $script:Buttons[$selectedButton].Id
+                    }
+                    'DownArrow' {
+                        $selectedButton = ($selectedButton + 1) % $script:Buttons.Count
+                        Show-Remote -HighlightedButton $script:Buttons[$selectedButton].Id
+                    }
+                    'LeftArrow' {
+                        # Find button to the left
+                        $current = $script:Buttons[$selectedButton]
+                        $leftButtons = $script:Buttons | Where-Object { $_.Y -eq $current.Y -and $_.X -lt $current.X } | Sort-Object X -Descending
+                        if ($leftButtons) {
+                            $selectedButton = $script:Buttons.IndexOf($leftButtons[0])
+                            Show-Remote -HighlightedButton $script:Buttons[$selectedButton].Id
+                        }
+                    }
+                    'RightArrow' {
+                        # Find button to the right
+                        $current = $script:Buttons[$selectedButton]
+                        $rightButtons = $script:Buttons | Where-Object { $_.Y -eq $current.Y -and $_.X -gt $current.X } | Sort-Object X
+                        if ($rightButtons) {
+                            $selectedButton = $script:Buttons.IndexOf($rightButtons[0])
+                            Show-Remote -HighlightedButton $script:Buttons[$selectedButton].Id
+                        }
+                    }
+                    'Enter' {
+                        $btn = $script:Buttons[$selectedButton]
+                        [Console]::SetCursorPosition(0, 33)
+                        [Console]::ForegroundColor = [ConsoleColor]::Green
+                        Write-Host " Sending: $($btn.Label)                    "
+                        [Console]::ResetColor()
+                        Send-RemoteKey -TargetSerial $target -KeyCode $btn.KeyCode
+                        Start-Sleep -Milliseconds 200
+                        Show-Remote -HighlightedButton $btn.Id
+                    }
+                    'W' { Send-RemoteKey -TargetSerial $target -KeyCode 'KEYCODE_DPAD_UP'; Show-Remote }
+                    'A' { Send-RemoteKey -TargetSerial $target -KeyCode 'KEYCODE_DPAD_LEFT'; Show-Remote }
+                    'S' { Send-RemoteKey -TargetSerial $target -KeyCode 'KEYCODE_DPAD_DOWN'; Show-Remote }
+                    'D' { Send-RemoteKey -TargetSerial $target -KeyCode 'KEYCODE_DPAD_RIGHT'; Show-Remote }
+                    'H' { Send-RemoteKey -TargetSerial $target -KeyCode 'KEYCODE_HOME'; Show-Remote }
+                    'B' { Send-RemoteKey -TargetSerial $target -KeyCode 'KEYCODE_BACK'; Show-Remote }
+                    'Spacebar' { Send-RemoteKey -TargetSerial $target -KeyCode 'KEYCODE_MEDIA_PLAY_PAUSE'; Show-Remote }
+                }
+            }
+
+            Start-Sleep -Milliseconds 50
         }
     }
-
-    while ($true) {
-        if ([Console]::KeyAvailable) {
-            $key = [Console]::ReadKey($true)
-
-            switch ($key.Key) {
-                'Q' {
-                    [Console]::Clear()
-                    [Console]::CursorVisible = $true
-                    return
-                }
-                'Escape' {
-                    [Console]::Clear()
-                    [Console]::CursorVisible = $true
-                    return
-                }
-                'UpArrow' {
-                    $selectedButton = ($selectedButton - 1 + $script:Buttons.Count) % $script:Buttons.Count
-                    Show-Remote -HighlightedButton $script:Buttons[$selectedButton].Id
-                }
-                'DownArrow' {
-                    $selectedButton = ($selectedButton + 1) % $script:Buttons.Count
-                    Show-Remote -HighlightedButton $script:Buttons[$selectedButton].Id
-                }
-                'LeftArrow' {
-                    # Find button to the left
-                    $current = $script:Buttons[$selectedButton]
-                    $leftButtons = $script:Buttons | Where-Object { $_.Y -eq $current.Y -and $_.X -lt $current.X } | Sort-Object X -Descending
-                    if ($leftButtons) {
-                        $selectedButton = $script:Buttons.IndexOf($leftButtons[0])
-                        Show-Remote -HighlightedButton $script:Buttons[$selectedButton].Id
-                    }
-                }
-                'RightArrow' {
-                    # Find button to the right
-                    $current = $script:Buttons[$selectedButton]
-                    $rightButtons = $script:Buttons | Where-Object { $_.Y -eq $current.Y -and $_.X -gt $current.X } | Sort-Object X
-                    if ($rightButtons) {
-                        $selectedButton = $script:Buttons.IndexOf($rightButtons[0])
-                        Show-Remote -HighlightedButton $script:Buttons[$selectedButton].Id
-                    }
-                }
-                'Enter' {
-                    $btn = $script:Buttons[$selectedButton]
-                    [Console]::SetCursorPosition(0, 33)
-                    [Console]::ForegroundColor = [ConsoleColor]::Green
-                    Write-Host " Sending: $($btn.Label)                    "
-                    [Console]::ResetColor()
-                    Send-RemoteKey -KeyCode $btn.KeyCode
-                    Start-Sleep -Milliseconds 200
-                    Show-Remote -HighlightedButton $btn.Id
-                }
-                'W' { Send-RemoteKey -KeyCode 'KEYCODE_DPAD_UP'; Show-Remote }
-                'A' { Send-RemoteKey -KeyCode 'KEYCODE_DPAD_LEFT'; Show-Remote }
-                'S' { Send-RemoteKey -KeyCode 'KEYCODE_DPAD_DOWN'; Show-Remote }
-                'D' { Send-RemoteKey -KeyCode 'KEYCODE_DPAD_RIGHT'; Show-Remote }
-                'H' { Send-RemoteKey -KeyCode 'KEYCODE_HOME'; Show-Remote }
-                'B' { Send-RemoteKey -KeyCode 'KEYCODE_BACK'; Show-Remote }
-                'Spacebar' { Send-RemoteKey -KeyCode 'KEYCODE_MEDIA_PLAY_PAUSE'; Show-Remote }
-            }
-        }
-
-        Start-Sleep -Milliseconds 50
+    finally {
+        [Console]::ResetColor()
+        [Console]::CursorVisible = $true
     }
 }
 
-# Start the remote
-Start-RemoteControl
-
+if ($MyInvocation.InvocationName -eq '.') { return }
+if ($Help) {
+    Get-Help $PSCommandPath
+    return
+}
+try {
+    Start-RemoteControl -TargetSerial $Serial
+}
+catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+}

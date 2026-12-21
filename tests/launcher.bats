@@ -51,8 +51,8 @@ setup() {
     grep -q '\-NoProfile' "${LAUNCHER}"
 }
 
-@test "launcher uses Bypass execution policy" {
-    grep -q '\-ExecutionPolicy Bypass' "${LAUNCHER}"
+@test "launcher does not override host policy" {
+    ! grep -qi 'ExecutionPolicy Bypass' "${LAUNCHER}"
 }
 
 @test "launcher has shebang" {

@@ -23,4 +23,4 @@ if ! command -v pwsh &> /dev/null; then
 fi
 
 # Launch the PowerShell script
-exec pwsh -NoProfile -ExecutionPolicy Bypass -File "${PS1}" "$@"
+exec pwsh -NoProfile -File "${PS1}" "$@"

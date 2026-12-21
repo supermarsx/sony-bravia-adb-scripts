@@ -37,11 +37,11 @@ setup() {
 }
 
 @test "Windows launcher runs PowerShell with NoProfile" {
-    grep -q 'powershell.*-NoProfile' "${LAUNCHER}"
+    grep -q 'pwsh.exe.*-NoProfile' "${LAUNCHER}"
 }
 
-@test "Windows launcher runs PowerShell with Bypass" {
-    grep -q 'powershell.*-ExecutionPolicy Bypass' "${LAUNCHER}"
+@test "Windows launcher respects host execution policy" {
+    ! grep -qi 'ExecutionPolicy Bypass' "${LAUNCHER}"
 }
 
 @test "Windows launcher passes arguments" {
