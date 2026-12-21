@@ -833,7 +833,7 @@ Describe 'Action Function Behavior' {
             $script:ScriptContent = Get-Content $script:ScriptPath -Raw
 
             # Functions that may not work on all devices
-            @('c2', 'd6', 'd7', 'd8', 'e2', 'g4', 'l3', 'l4') | ForEach-Object {
+            @('c2', 'd6', 'd7', 'd8', 'e2', 'l3', 'l4') | ForEach-Object {
                 $funcName = $_
                 if ($script:ScriptContent -match "(?ms)function $funcName \{(.*?)(?=^function |\z)") {
                     $body = $Matches[1]

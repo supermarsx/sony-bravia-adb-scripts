@@ -281,13 +281,16 @@ function Invoke-Adb {
 
         [switch]$AllowFailure,
 
+        [switch]$NoRetry,
+
         [int]$RetryCount = 0
     )
 
     Test-AdbAvailable
 
     $config = Get-Config
-    if ($RetryCount -eq 0 -and $config) {
+    if ($NoRetry) { $RetryCount = 0 }
+    elseif ($RetryCount -eq 0 -and $config) {
         $RetryCount = $config.retryAttempts
     }
 
@@ -643,12 +646,42 @@ function g3 {
     Done
 }
 
+function Invoke-RecentsAdb {
+    param([string]$CommandText)
+    return Invoke-Adb -Args @('shell', $CommandText) -NoRetry
+}
+
+function Get-RecentTaskCount {
+    $listing = (Invoke-RecentsAdb -CommandText 'dumpsys activity recents').Output
+    if ($listing -notmatch 'ACTIVITY MANAGER RECENT TASKS') {
+        throw 'Unrecognized recent-task list; no further keys will be sent.'
+    }
+    $count = [regex]::Matches($listing, '(?im)^\s*\*?\s*Recent #\d+:').Count
+    if ($count -eq 0 -and $listing -notmatch '(?im)^\s*(?:Recent tasks:|No recent tasks|mRecentTasks size=0)\s*$') {
+        throw 'Cannot confirm an empty list; inspect Recents on the TV.'
+    }
+    return $count
+}
+
 function g4 {
-    Write-Title "Clear recent apps"
-    $cmd = "input keyevent KEYCODE_APP_SWITCH && while (dumpsys activity recents | grep -q 'Recent #'); do input keyevent DEL; done"
-    Invoke-Adb -Args @('shell', $cmd) -AllowFailure | Out-Null
-    Write-Host "Note: requires 'grep' on the device (toybox/busybox)." -ForegroundColor DarkGray
-    Done
+    Write-Title 'Clear recent apps'
+    $count = Get-RecentTaskCount
+    if ($count -eq 0) { Done; return }
+    Invoke-RecentsAdb -CommandText 'input keyevent KEYCODE_APP_SWITCH' | Out-Null
+    Start-Sleep -Milliseconds 250
+    for ($i = 0; $i -lt 12; $i++) {
+        $focus = (Invoke-RecentsAdb -CommandText 'dumpsys window').Output
+        if ($focus -notmatch '(?im)^\s*mCurrentFocus=Window\{[^\r\n}]*/[^\s}]*RecentsActivity\}\s*$') {
+            throw 'Cannot verify Recents owns focus; use the TV remote. No further keys were sent.'
+        }
+        Invoke-RecentsAdb -CommandText 'input keyevent DEL' | Out-Null
+        Start-Sleep -Milliseconds 250
+        $after = Get-RecentTaskCount
+        if ($after -eq 0) { Done; return }
+        if ($after -ge $count) { throw 'Recent-task count did not decrease; stopped rather than repeating Delete.' }
+        $count = $after
+    }
+    throw 'Stopped at the 12-input safety limit; recent tasks remain.'
 }
 
 function h1 {
