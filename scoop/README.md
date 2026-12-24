@@ -1,5 +1,7 @@
 # Scoop Manifest
 
+> **Use the [current source checkout](../readme.md#quick-start) for now.** The checked-in package recipes point to missing release assets. Do not bypass checksum checks.
+
 This directory contains the Scoop manifest for Sony Bravia ADB Scripts.
 
 ## Installation
@@ -162,10 +164,7 @@ This means the downloaded file doesn't match the expected hash. Either:
 2. Download was corrupted (retry installation)
 3. Release file changed (check release page)
 
-```powershell
-# Skip hash check (not recommended)
-scoop install sony-bravia-scripts --skip
-```
+Stop if the hash does not match. Use the current source checkout until a release asset and its manifest hash have been verified.
 
 ## Creating a Custom Bucket
 

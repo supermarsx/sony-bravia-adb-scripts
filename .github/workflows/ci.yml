@@ -296,6 +296,7 @@ jobs:
           # Create zip with PowerShell script and Windows launcher
           zip -r dist/sony-bravia-scripts-powershell.zip \
             sony-bravia-scripts.ps1 \
+            sony-bravia-remote.ps1 \
             sony-bravia-scripts.cmd \
             readme.md \
             license.md
@@ -309,6 +310,7 @@ jobs:
           # Create zip with PowerShell script and Unix launcher
           zip -r dist/sony-bravia-scripts-unix.zip \
             sony-bravia-scripts.ps1 \
+            sony-bravia-remote.ps1 \
             sony-bravia-scripts.sh \
             readme.md \
             license.md
@@ -322,11 +324,12 @@ jobs:
           # Create zip with all files
           zip -r dist/sony-bravia-scripts-complete.zip \
             sony-bravia-scripts.ps1 \
+            sony-bravia-remote.ps1 \
             sony-bravia-scripts.cmd \
             sony-bravia-scripts.sh \
             readme.md \
             license.md \
-            PSScriptAnalyzerSettings.psd1 \
+            dev/PSScriptAnalyzerSettings.psd1 \
             .shellcheckrc \
             .editorconfig \
             tests/
@@ -364,6 +367,26 @@ jobs:
           echo "### Package Sizes:" >> $GITHUB_STEP_SUMMARY
           ls -lh dist/ | tail -n +2 | awk '{print "- " $9 ": " $5}' >> $GITHUB_STEP_SUMMARY
 
+  package-smoke:
+    name: Extracted portable package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    needs: [package]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-packages
+          path: dist
+      - name: Test archive contents, launcher, and remote with fake ADB
+        shell: pwsh
+        run: |
+          $python = if ($IsWindows) { 'python' } else { 'python3' }
+          & $python tests/portable-package-smoke.py dist
+
   # ============================================================================
   # ROLLING RELEASE (only on main branch push)
   # ============================================================================
@@ -371,7 +394,7 @@ jobs:
   rolling-release:
     name: Rolling Release
     runs-on: ubuntu-latest
-    needs: [package]
+    needs: [package, package-smoke]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && !contains(github.event.head_commit.message, '[skip release]')
     permissions:
       contents: write
@@ -424,21 +447,27 @@ jobs:
 
           - **sony-bravia-scripts-powershell.zip** - Windows package with .cmd launcher
           - **sony-bravia-scripts-unix.zip** - macOS/Linux package with .sh launcher
-          - **sony-bravia-scripts-complete.zip** - Complete package with tests and dev tools
+          - **sony-bravia-scripts-complete.zip** - Portable launchers for all platforms, remote, and tests
 
-          ### Installation:
+          ### Portable quick start
 
-          **Windows:**
+          Install PowerShell 7 and Android Platform Tools first. Put both on PATH, then extract the ZIP.
+          Use the wireless debugging address and port shown by your TV. Pair first if the TV requires it,
+          then run adb devices and copy the serial shown as device.
+
+          **Windows (PowerShell):**
           \`\`\`powershell
-          # Extract sony-bravia-scripts-powershell.zip
-          .\install.ps1
+          .\sony-bravia-scripts.cmd -Serial 'YOUR_TV_SERIAL' -Action D3
           \`\`\`
 
           **macOS/Linux:**
           \`\`\`bash
-          # Extract sony-bravia-scripts-unix.zip
-          chmod +x install.sh
-          ./install.sh
+          bash ./sony-bravia-scripts.sh -Serial 'YOUR_TV_SERIAL' -Action D3
+          \`\`\`
+
+          D3 reads the TV model. All three archives include the keyboard remote:
+          \`\`\`text
+          pwsh -File ./sony-bravia-remote.ps1 -Serial YOUR_TV_SERIAL
           \`\`\`
 
           ## ⚠️ Rolling Release Notice

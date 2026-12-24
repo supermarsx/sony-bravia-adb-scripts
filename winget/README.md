@@ -1,5 +1,7 @@
 # WinGet Manifest
 
+> **Use the [current source checkout](../readme.md#quick-start) for now.** The checked-in package recipes point to missing release assets. Do not bypass checksum checks.
+
 This directory contains the Windows Package Manager (WinGet) manifest for Sony Bravia ADB Scripts.
 
 ## Installation
