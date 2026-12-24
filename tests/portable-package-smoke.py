@@ -96,7 +96,7 @@ def main():
                 archive.extractall(root)
             if name in (("powershell" if WINDOWS else "unix"), "complete"):
                 log.write_text("", encoding="utf-8")
-                launcher = [env["ComSpec"], "/d", "/c", CMD] if WINDOWS else ["bash", "./" + SH]
+                launcher = [os.environ["ComSpec"], "/d", "/c", CMD] if WINDOWS else ["bash", "./" + SH]
                 output = checked_run(launcher + action, root, env)
                 calls = log.read_text(encoding="utf-8").splitlines()
                 expected = f"-s {SERIAL} shell getprop ro.product.model"
